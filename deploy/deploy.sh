@@ -1,52 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-command static redeploy from Git Bash / WSL / Linux / macOS
+# Run this script directly ON THE VPS inside /var/www/gemshine
 # Usage:
-#   bash deploy/deploy.sh <VPS_IP> [SSH_PORT]
-# Or set env var:
-#   VPS_IP=1.2.3.4 bash deploy/deploy.sh
-
-VPS_HOST="${1:-${VPS_IP:-}}"
-SSH_PORT="${2:-${VPS_PORT:-22}}"
-REMOTE_USER="${VPS_USER:-root}"
-REMOTE_BASE="/var/www/gemshine"
-ARCHIVE="gemshine-out.tar.gz"
-
-if [[ -z "$VPS_HOST" ]]; then
-  echo "Usage: bash deploy/deploy.sh <VPS_IP> [SSH_PORT]"
-  exit 1
-fi
+#   bash deploy/deploy.sh
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-cd "$ROOT_DIR"
+APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+BRANCH="${DEPLOY_BRANCH:-main}"
 
-cleanup() {
-  rm -f "$ARCHIVE"
-}
-trap cleanup EXIT
+cd "$APP_DIR"
 
-echo "1/4 Building Next.js static export..."
+OLD_HEAD="$(git rev-parse HEAD)"
+
+echo "1/3 Pulling latest changes from origin/$BRANCH..."
+git pull --ff-only origin "$BRANCH"
+
+NEW_HEAD="$(git rev-parse HEAD)"
+
+if [[ ! -d node_modules ]] || git diff --name-only "$OLD_HEAD" "$NEW_HEAD" | grep -Eq '^(package\.json|package-lock\.json)$'; then
+  echo "2/3 Installing dependencies (npm ci)..."
+  npm ci
+else
+  echo "2/3 Dependencies unchanged, skipping npm ci."
+fi
+
+echo "3/3 Building static export (./out)..."
 npm run build
 
-echo "2/4 Packing ./out into $ARCHIVE..."
-tar -czf "$ARCHIVE" -C out .
-
-echo "3/4 Uploading to ${REMOTE_USER}@${VPS_HOST}:${REMOTE_BASE}/..."
-scp -P "$SSH_PORT" "$ARCHIVE" "${REMOTE_USER}@${VPS_HOST}:${REMOTE_BASE}/"
-
-echo "4/4 Deploying atomically on VPS..."
-ssh -p "$SSH_PORT" "${REMOTE_USER}@${VPS_HOST}" "set -e
-  cd '${REMOTE_BASE}'
-  rm -rf out_new out_old
-  mkdir -p out_new
-  tar -xzf '${ARCHIVE}' -C out_new
-  rm -f '${ARCHIVE}'
-  if [ -d out ]; then mv out out_old; fi
-  mv out_new out
-  rm -rf out_old
-  chown -R www-data:www-data out
-"
+if id www-data >/dev/null 2>&1; then
+  chown -R www-data:www-data "$APP_DIR/out"
+fi
 
 echo "Deploy complete: https://new.gemshine.tech"
