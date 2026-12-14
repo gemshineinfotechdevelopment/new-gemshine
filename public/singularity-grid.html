@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemshine Singularity Grid</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #050B18;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="singularity-grid" aria-label="Interactive gravitational dot grid"></canvas>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById("singularity-grid");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) return;
+
+      // Gemshine palette (matches app/globals.css)
+      const BG_COLOR = "#050B18";
+      const LINE_ACCENT = "#1264F5"; // Electric blue (--color-electric)
+      const DOT_ACCENT = "#00C8FF";  // Cyber cyan (--color-cyber-cyan)
+
+      // Grid & Gaussian well constants
+      const SPACING = 26;
+      const LERP = 0.10;
+      const SIG_FACTOR = 0.42;
+      const PULL_FACTOR = 0.30;
+      const LINE_SKIP_G = 0.004;
+
+      let width = 0;
+      let height = 0;
+      let dpr = 1;
+      let cols = 0;
+      let rows = 0;
+      /** @type {Array<Array<{ ox: number, oy: number, x: number, y: number, g: number }>>} */
+      let grid = [];
+
+      // Pointer & Lissajous drift state
+      const isTouchOnly = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+      let hasPointerEntered = false;
+      let initialized = false;
+      let targetX = 0;
+      let targetY = 0;
+      let easedX = 0;
+      let easedY = 0;
+
+      function lissajousPosition(tSec) {
+        return {
+          x: (0.5 + 0.34 * Math.sin(tSec * 0.7) * Math.cos(tSec * 0.23)) * width,
+          y: (0.5 + 0.30 * Math.sin(tSec * 0.52 + 1.1)) * height,
+        };
+      }
+
+      function buildGrid() {
+        cols = Math.max(2, Math.floor(width / SPACING) + 1);
+        rows = Math.max(2, Math.floor(height / SPACING) + 1);
+
+        const offsetX = (width - (cols - 1) * SPACING) * 0.5;
+        const offsetY = (height - (rows - 1) * SPACING) * 0.5;
+
+        grid = new Array(rows);
+        for (let r = 0; r < rows; r++) {
+          const row = new Array(cols);
+          const oy = offsetY + r * SPACING;
+          for (let c = 0; c < cols; c++) {
+            const ox = offsetX + c * SPACING;
+            row[c] = { ox, oy, x: ox, y: oy, g: 0 };
+          }
+          grid[r] = row;
+        }
+      }
+
+      function updateSize(nextWidth, nextHeight) {
+        if (nextWidth <= 0 || nextHeight <= 0) return;
+
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = nextWidth;
+        height = nextHeight;
+
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        buildGrid();
+
+        if (!initialized) {
+          const initial = lissajousPosition(performance.now() * 0.001);
+          targetX = initial.x;
+          targetY = initial.y;
+          easedX = initial.x;
+          easedY = initial.y;
+          initialized = true;
+        }
+      }
+
+      const resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const { width: w, height: h } = entry.contentRect;
+          updateSize(w, h);
+        }
+      });
+      resizeObserver.observe(canvas);
+
+      // Hand control to non-touch pointers on first enter; keep Lissajous drift on touch
+      function handlePointer(e) {
+        if (isTouchOnly || e.pointerType === "touch") return;
+        const rect = canvas.getBoundingClientRect();
+        targetX = e.clientX - rect.left;
+        targetY = e.clientY - rect.top;
+        hasPointerEntered = true;
+      }
+
+      canvas.addEventListener("pointerenter", handlePointer);
+      canvas.addEventListener("pointermove", handlePointer);
+
+      function render(nowMs) {
+        requestAnimationFrame(render);
+        if (width <= 0 || height <= 0) return;
+
+        const tSec = nowMs * 0.001;
+
+        if (!hasPointerEntered) {
+          const drift = lissajousPosition(tSec);
+          targetX = drift.x;
+          targetY = drift.y;
+        }
+
+        // Ease tracked pointer toward real/drift target
+        easedX += (targetX - easedX) * LERP;
+        easedY += (targetY - easedY) * LERP;
+
+        const minDim = Math.min(width, height);
+        const sig = SIG_FACTOR * minDim;
+        const pull = PULL_FACTOR * minDim;
+        const invTwoSigSq = 1 / (2 * sig * sig);
+
+        // 1. Displace every point in the 2D array using a single Gaussian well
+        for (let r = 0; r < rows; r++) {
+          const row = grid[r];
+          for (let c = 0; c < cols; c++) {
+            const p = row[c];
+            const dx = easedX - p.ox;
+            const dy = easedY - p.oy;
+            const dSq = dx * dx + dy * dy;
+            const g = Math.exp(-dSq * invTwoSigSq);
+            p.g = g;
+
+            if (dSq > 1e-8) {
+              const d = Math.sqrt(dSq);
+              const shift = g * pull;
+              p.x = p.ox + (dx / d) * shift;
+              p.y = p.oy + (dy / d) * shift;
+            } else {
+              p.x = p.ox;
+              p.y = p.oy;
+            }
+          }
+        }
+
+        // 2. Clear ground
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = BG_COLOR;
+        ctx.fillRect(0, 0, width, height);
+
+        // 3. Draw neighbour lines (right and below), skipping lines with avgG < 0.004
+        ctx.strokeStyle = LINE_ACCENT;
+        ctx.lineWidth = 1;
+
+        for (let r = 0; r < rows; r++) {
+          const row = grid[r];
+          const nextRow = r + 1 < rows ? grid[r + 1] : null;
+
+          for (let c = 0; c < cols; c++) {
+            const p = row[c];
+
+            if (c + 1 < cols) {
+              const right = row[c + 1];
+              const avgG = (p.g + right.g) * 0.5;
+              if (avgG >= LINE_SKIP_G) {
+                ctx.globalAlpha = 0.04 + avgG * 0.62;
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y);
+                ctx.lineTo(right.x, right.y);
+                ctx.stroke();
+              }
+            }
+
+            if (nextRow) {
+              const down = nextRow[c];
+              const avgG = (p.g + down.g) * 0.5;
+              if (avgG >= LINE_SKIP_G) {
+                ctx.globalAlpha = 0.04 + avgG * 0.62;
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y);
+                ctx.lineTo(down.x, down.y);
+                ctx.stroke();
+              }
+            }
+          }
+        }
+
+        // 4. Draw dots on top
+        ctx.fillStyle = DOT_ACCENT;
+        const TWO_PI = Math.PI * 2;
+
+        for (let r = 0; r < rows; r++) {
+          const row = grid[r];
+          for (let c = 0; c < cols; c++) {
+            const p = row[c];
+            ctx.globalAlpha = 0.16 + p.g * 0.62;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 0.9 + p.g * 1.9, 0, TWO_PI);
+            ctx.fill();
+          }
+        }
+      }
+
+      updateSize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>
